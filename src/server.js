@@ -9,6 +9,7 @@ const DATA_DIR = path.join(ROOT, "data");
 const DB_FILE = path.join(DATA_DIR, "catalogo.db");
 const SCHEMA_FILE = path.join(ROOT, "db", "schema.sql");
 const CSS_FILE = path.join(__dirname, "styles.css");
+const IMAGES_DIR = path.join(ROOT, "public", "images");
 const PORT = Number(process.env.PORT || 3000);
 const TRIAGE_CATEGORIES = [
   "A - Airway",
@@ -194,6 +195,97 @@ function readBody(req, maxBytes = 1_500_000) {
   });
 }
 
+function readRawBody(req, maxBytes = 10_000_000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Payload excedeu o limite permitido."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function parseMultipart(buffer, contentType) {
+  const match = contentType.match(/boundary=(?:"([^"]+)"|([^\s;]+))/);
+  if (!match) {
+    throw new Error("Boundary não encontrado no Content-Type");
+  }
+  const boundary = match[1] || match[2];
+  const boundaryBuf = Buffer.from(`--${boundary}`);
+  const fields = {};
+  const files = {};
+
+  let start = bufferIndexOf(buffer, boundaryBuf, 0);
+  if (start === -1) return { fields, files };
+  start += boundaryBuf.length;
+
+  while (start < buffer.length) {
+    if (buffer[start] === 0x2d && buffer[start + 1] === 0x2d) break; // --
+    if (buffer[start] === 0x0d) start += 2; // skip \r\n
+    else if (buffer[start] === 0x0a) start += 1;
+
+    const headerEnd = bufferIndexOf(buffer, Buffer.from("\r\n\r\n"), start);
+    if (headerEnd === -1) break;
+    const headerStr = buffer.slice(start, headerEnd).toString("utf8");
+    const bodyStart = headerEnd + 4;
+
+    const nextBoundary = bufferIndexOf(buffer, boundaryBuf, bodyStart);
+    if (nextBoundary === -1) break;
+    let bodyEnd = nextBoundary - 2; // strip trailing \r\n
+    if (bodyEnd < bodyStart) bodyEnd = bodyStart;
+
+    const nameMatch = headerStr.match(/name="([^"]+)"/);
+    const filenameMatch = headerStr.match(/filename="([^"]*)"/);
+    const name = nameMatch ? nameMatch[1] : "";
+
+    if (filenameMatch) {
+      const filename = filenameMatch[1];
+      if (filename) {
+        const ctMatch = headerStr.match(/Content-Type:\s*(.+)/i);
+        files[name] = {
+          filename,
+          contentType: ctMatch ? ctMatch[1].trim() : "application/octet-stream",
+          data: buffer.slice(bodyStart, bodyEnd)
+        };
+      }
+    } else {
+      fields[name] = buffer.slice(bodyStart, bodyEnd).toString("utf8");
+    }
+
+    start = nextBoundary + boundaryBuf.length;
+  }
+
+  return { fields, files };
+}
+
+function bufferIndexOf(buf, search, fromIndex) {
+  for (let i = fromIndex; i <= buf.length - search.length; i++) {
+    let found = true;
+    for (let j = 0; j < search.length; j++) {
+      if (buf[i + j] !== search[j]) { found = false; break; }
+    }
+    if (found) return i;
+  }
+  return -1;
+}
+
+const IMAGE_MIME = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml"
+};
+
 function getFormValue(form, key) {
   const value = form[key];
   if (Array.isArray(value)) {
@@ -274,25 +366,26 @@ function buildBaseLayout({ title, content, banner }) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)} | Catálogo Médico</title>
+  <title>${escapeHtml(title)} | Casa do Plantonista</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="site-header">
     <div class="wrap header-shell">
       <a href="/" class="brand">
+        <span class="brand-icon">&#43;</span>
         <span class="brand-main">Casa do Plantonista</span>
-        <small>Roteiros de compra para médicos plantonistas</small>
+        <small>Catálogo Médico</small>
       </a>
       <nav class="main-nav">
         <a href="/">Início</a>
-        <a href="/#categorias">ABCD(E)</a>
+        <a href="/#categorias">Categorias</a>
         <a href="/#produtos">Produtos</a>
-        <a href="/#filtros">Planejar</a>
+        <a href="/admin">Admin</a>
       </nav>
     </div>
   </header>
-  <main class="wrap page-enter">
+  <main class="wrap">
     ${
       banner
         ? `<div class="banner banner-${escapeHtml(banner.type)}">${escapeHtml(banner.message)}</div>`
@@ -302,7 +395,8 @@ function buildBaseLayout({ title, content, banner }) {
   </main>
   <footer class="site-footer">
     <div class="wrap footer-shell">
-      <span>Catálogo focado no médico plantonista. Compras finalizadas em parceiros especializados.</span>
+      <span class="footer-brand">&#43; Casa do Plantonista</span>
+      <span class="footer-text">Equipamentos para urgência e emergência &mdash; Compras finalizadas em parceiros especializados</span>
     </div>
   </footer>
 </body>
@@ -362,63 +456,13 @@ function renderCatalogPage(urlObj) {
   const especialidades = db
     .prepare("SELECT DISTINCT especialidade FROM products WHERE ativo = 1 AND especialidade IS NOT NULL AND especialidade <> '' ORDER BY especialidade")
     .all();
-  const totais = {
-    produtos: db.prepare("SELECT COUNT(*) AS n FROM products WHERE ativo = 1").get().n,
-    parceiros: db.prepare("SELECT COUNT(*) AS n FROM partners WHERE ativo = 1").get().n,
-    categorias: TRIAGE_CATEGORIES.length
-  };
-  const featuredProducts = products.slice(0, 3);
-
-  const filters = `
-    <section id="filtros" class="card booking-panel">
-      <div class="section-head">
-        <h2>Planeje seu próximo plantão</h2>
-        <p class="muted">Escolha eixo ABCDE e contexto de urgência para encontrar os equipamentos certos.</p>
-      </div>
-      <form method="GET" action="/" class="filters booking-form">
-        <label>
-          O que você procura
-          <input type="text" name="q" value="${escapeHtml(q)}" placeholder="Ex: ultrassom portátil" />
-        </label>
-        <label>
-          Categoria ABCDE
-          <select name="categoria">
-            <option value="">Todas</option>
-            ${categorias
-              .map(
-                (row) =>
-                  `<option value="${escapeHtml(row.categoria)}" ${
-                    row.categoria === categoria ? "selected" : ""
-                  }>${escapeHtml(row.categoria)} (${row.total})</option>`
-              )
-              .join("")}
-          </select>
-        </label>
-        <label>
-          Contexto do plantão
-          <select name="contexto">
-            <option value="">Todas</option>
-            ${especialidades
-              .map(
-                (row) =>
-                  `<option value="${escapeHtml(row.especialidade)}" ${
-                    row.especialidade === contexto ? "selected" : ""
-                  }>${escapeHtml(row.especialidade)}</option>`
-              )
-              .join("")}
-          </select>
-        </label>
-        <button type="submit">Buscar opções</button>
-      </form>
-    </section>
-  `;
+  const filters = ``;
 
   const categorySection = categorias.length
     ? `
     <section id="categorias" class="card category-nav">
       <div class="section-head">
-        <h2>Categorias ABCDE do atendimento</h2>
-        <p class="muted">Use o fluxo clínico como roteiro para montar seu kit de plantão.</p>
+        <h2>Categorias ABCDE</h2>
       </div>
       <div class="category-links">
         <a class="category-link ${!categoria ? "active" : ""}" href="/">Todas</a>
@@ -427,59 +471,7 @@ function renderCatalogPage(urlObj) {
             (row) =>
               `<a class="category-link ${row.categoria === categoria ? "active" : ""}" href="/?categoria=${encodeURIComponent(
                 row.categoria
-              )}">${escapeHtml(row.categoria)} <small>${row.total}</small></a>`
-          )
-          .join("")}
-      </div>
-    </section>
-  `
-    : "";
-
-  const hero = `
-    <section class="hero-voyage card">
-      <div class="hero-copy">
-        <p class="eyebrow">CATÁLOGO PARA PLANTONISTAS</p>
-        <h1>Equipamentos essenciais para cada etapa do atendimento urgente</h1>
-        <p>Compare opções por eixo ABCDE e siga para parceiros confiáveis em poucos cliques.</p>
-        <div class="hero-meta">
-          <span>${totais.produtos} produtos no catálogo</span>
-          <span>${totais.parceiros} parceiros ativos</span>
-          <span>${totais.categorias} eixos ABCDE</span>
-        </div>
-      </div>
-      <aside class="hero-itinerary">
-        <h2>Roteiro ABCDE</h2>
-        <ul>
-          <li>A - Airway</li>
-          <li>B - Breathing</li>
-          <li>C - Circulation</li>
-          <li>D - Disability</li>
-          <li>E - Exposure</li>
-        </ul>
-        <a class="btn btn-light" href="#filtros">Começar planejamento</a>
-      </aside>
-    </section>
-  `;
-
-  const featuredSection = featuredProducts.length
-    ? `
-    <section class="card featured-routes">
-      <div class="section-head">
-        <h2>Rotas populares de compra</h2>
-        <p class="muted">Itens que costumam entrar primeiro no kit do plantonista.</p>
-      </div>
-      <div class="route-grid">
-        ${featuredProducts
-          .map(
-            (product) => `
-              <article class="route-card ${categoryThemeClass(product.categoria)}">
-                <div class="route-cover"><span>${escapeHtml(product.categoria)}</span></div>
-                <h3>${escapeHtml(product.nome)}</h3>
-                <p class="muted">${escapeHtml(product.especialidade || "Plantão geral")}</p>
-                <p class="route-price">${formatCurrency(product.menor_preco)}</p>
-                <a class="text-link" href="/produto/${encodeURIComponent(product.slug)}">Ver rota</a>
-              </article>
-            `
+              )}" data-cat="${escapeHtml(row.categoria.charAt(0))}"><span class="cat-letter">${escapeHtml(row.categoria.charAt(0))}</span> ${escapeHtml(row.categoria.includes(' - ') ? row.categoria.split(' - ').slice(1).join(' - ') : row.categoria)} <small>${row.total}</small></a>`
           )
           .join("")}
       </div>
@@ -491,24 +483,23 @@ function renderCatalogPage(urlObj) {
     ? products
         .map(
           (product) => `
-            <article class="product-item destination-card ${categoryThemeClass(product.categoria)}">
-              <div class="destination-cover"><span>${escapeHtml(product.categoria)}</span></div>
+            <article class="product-item ${categoryThemeClass(product.categoria)}">
+              <a href="/produto/${encodeURIComponent(product.slug)}" class="product-thumb-link">
+                ${product.imagem
+                  ? `<img class="product-thumb" src="/images/${escapeHtml(product.imagem)}" alt="${escapeHtml(product.nome)}" loading="lazy" />`
+                  : `<div class="product-thumb-placeholder"><span>&#43;</span></div>`}
+              </a>
               <div class="pill-row">
+                <span class="pill">${escapeHtml(product.categoria)}</span>
                 <span class="pill muted-pill">${escapeHtml(product.especialidade || "Plantão geral")}</span>
-                <span class="pill">${escapeHtml(saleTypeLabel(product.tipo_venda))}</span>
               </div>
               <h2><a href="/produto/${encodeURIComponent(product.slug)}">${escapeHtml(product.nome)}</a></h2>
-              <p class="product-description">${escapeHtml(product.descricao_curta || "Sem descrição curta cadastrada.")}</p>
+              <p class="product-description">${escapeHtml(product.descricao_curta || "")}</p>
               <div class="price-line">
-                <span>Faixa inicial</span>
+                <span>${product.total_ofertas} oferta(s)</span>
                 <strong>${formatCurrency(product.menor_preco)}</strong>
               </div>
-              <dl class="meta-grid">
-                <div><dt>Marca</dt><dd>${escapeHtml(product.marca || "-")}</dd></div>
-                <div><dt>Ofertas</dt><dd>${product.total_ofertas}</dd></div>
-                <div><dt>SKU</dt><dd>${escapeHtml(product.sku)}</dd></div>
-              </dl>
-              <a class="btn btn-outline" href="/produto/${encodeURIComponent(product.slug)}">Abrir opções</a>
+              <a class="btn btn-outline" href="/produto/${encodeURIComponent(product.slug)}">Ver ofertas</a>
             </article>
           `
         )
@@ -517,7 +508,12 @@ function renderCatalogPage(urlObj) {
 
   return buildBaseLayout({
     title: "Catálogo",
-    content: `${hero}${categorySection}${featuredSection}${filters}<section id="produtos" class="catalog-listing">${cards}</section>`
+    content: `
+      <section class="hero">
+        <h1>Equipamentos para o <em>plantonista</em></h1>
+        <p>Compare preços de equipamentos essenciais para urgência e emergência, organizados pelo protocolo ABCDE.</p>
+      </section>
+      ${categorySection}${filters}<section id="produtos" class="catalog-listing">${cards}</section>`
   });
 }
 
@@ -585,23 +581,25 @@ function renderProductPage(slug) {
   }, null);
 
   const content = `
-    <section class="card product-header ${categoryThemeClass(product.categoria)}">
+    <section class="card product-header">
       <a href="/" class="back">&larr; Voltar ao catálogo</a>
-      <div class="product-top clean">
+      ${product.imagem
+        ? `<div class="product-detail-image"><img src="/images/${escapeHtml(product.imagem)}" alt="${escapeHtml(product.nome)}" /></div>`
+        : ""}
+      <div class="product-top">
         <div>
           <div class="pill-row">
             <span class="pill">${escapeHtml(product.categoria)}</span>
             <span class="pill muted-pill">${escapeHtml(product.especialidade || "Plantão geral")}</span>
-            <span class="pill muted-pill">${escapeHtml(saleTypeLabel(product.tipo_venda))}</span>
           </div>
           <h1>${escapeHtml(product.nome)}</h1>
-          <p class="muted">${escapeHtml(product.descricao_curta || "Equipamento médico profissional.")}</p>
+          <p class="muted">${escapeHtml(product.descricao_curta || "")}</p>
         </div>
         <aside class="product-summary">
           <span>Menor preço encontrado</span>
           <strong>${formatCurrency(lowestOffer)}</strong>
           <p>${offers.length} parceiro(s) com oferta ativa</p>
-          <a class="btn btn-light" href="#ofertas">Ver parceiros</a>
+          <a class="btn" href="#ofertas">Ver parceiros</a>
         </aside>
       </div>
     </section>
@@ -625,7 +623,7 @@ function renderProductPage(slug) {
       </article>
       <aside id="ofertas" class="card partner-offers">
         <h2>Ofertas de parceiros</h2>
-        <p class="muted">Os valores e prazos podem variar entre os fornecedores.</p>
+        <p class="muted">Valores e prazos podem variar entre os fornecedores.</p>
         <div class="offers-list">${offersHtml}</div>
       </aside>
     </section>
@@ -644,8 +642,8 @@ function renderAdminPage(urlObj) {
 
   const content = `
     <section class="card">
-      <h1>Admin do Catálogo</h1>
-      <p class="muted">MVP sem autenticação. Para produção, adicione login e permissões.</p>
+      <h1>Admin</h1>
+      <p class="muted">Gerencie produtos, parceiros e ofertas.</p>
       <div class="kpis">
         <div><strong>${db.prepare("SELECT COUNT(*) AS n FROM products WHERE ativo = 1").get().n}</strong><span>Produtos ativos</span></div>
         <div><strong>${db.prepare("SELECT COUNT(*) AS n FROM product_offers WHERE ativo = 1").get().n}</strong><span>Ofertas ativas</span></div>
@@ -666,7 +664,7 @@ function renderAdminPage(urlObj) {
 
       <article class="card">
         <h2>Novo produto</h2>
-        <form method="POST" action="/admin/produtos" class="stack">
+        <form method="POST" action="/admin/produtos" enctype="multipart/form-data" class="stack">
           <label>SKU <input name="sku" required /></label>
           <label>Nome <input name="nome" required /></label>
           <label>Categoria (ABCDE) <input name="categoria" required placeholder="ex: A - Airway" /></label>
@@ -686,6 +684,7 @@ function renderAdminPage(urlObj) {
               <option value="internal">internal</option>
             </select>
           </label>
+          <label>Imagem do produto <input type="file" name="imagem" accept="image/*" /></label>
           <button type="submit">Salvar produto</button>
         </form>
       </article>
@@ -723,6 +722,23 @@ function renderAdminPage(urlObj) {
             <textarea name="csv_data" rows="12" required placeholder="sku,nome,categoria..."></textarea>
           </label>
           <button type="submit">Importar</button>
+        </form>
+      </article>
+
+      <article class="card">
+        <h2>Upload de imagem</h2>
+        <p class="muted">Envie ou atualize a imagem de um produto existente.</p>
+        <form method="POST" action="/admin/imagem" enctype="multipart/form-data" class="stack">
+          <label>Produto
+            <select name="product_id" required>
+              <option value="">Selecione...</option>
+              ${products
+                .map((p) => `<option value="${p.id}">${escapeHtml(`${p.nome} (${p.sku})`)}</option>`)
+                .join("")}
+            </select>
+          </label>
+          <label>Imagem <input type="file" name="imagem" accept="image/*" required /></label>
+          <button type="submit">Enviar imagem</button>
         </form>
       </article>
     </section>
@@ -774,7 +790,21 @@ function handleCreatePartner(form, res) {
   }
 }
 
-function handleCreateProduct(form, res) {
+function saveImageFile(file, sku) {
+  if (!file || !file.filename || !file.data.length) return null;
+  const ext = path.extname(file.filename).toLowerCase() || ".jpg";
+  const allowed = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
+  if (!allowed.includes(ext)) return null;
+  const safeSku = slugify(sku) || "produto";
+  const filename = `${safeSku}${ext}`;
+  if (!fs.existsSync(IMAGES_DIR)) {
+    fs.mkdirSync(IMAGES_DIR, { recursive: true });
+  }
+  fs.writeFileSync(path.join(IMAGES_DIR, filename), file.data);
+  return filename;
+}
+
+function handleCreateProduct(form, res, imageFile) {
   const sku = getFormValue(form, "sku").trim();
   const nome = getFormValue(form, "nome").trim();
   const categoria = getFormValue(form, "categoria").trim();
@@ -793,15 +823,16 @@ function handleCreateProduct(form, res) {
   const estoque = parseInteger(getFormValue(form, "estoque_atual"), 0);
   const margem = parseFloatNumber(getFormValue(form, "margem_alvo_percent"), 30);
   const tipoVenda = resolveSaleType(getFormValue(form, "tipo_venda"));
+  const imagem = saveImageFile(imageFile, sku);
 
   try {
     db.prepare(
       `
         INSERT INTO products (
           sku, slug, nome, descricao_curta, descricao_longa, categoria, especialidade, marca, fabricante,
-          fornecedor, custo_centavos, estoque_atual, margem_alvo_percent, tipo_venda
+          fornecedor, custo_centavos, estoque_atual, margem_alvo_percent, tipo_venda, imagem
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `
     ).run(
       sku,
@@ -817,7 +848,8 @@ function handleCreateProduct(form, res) {
       custoCentavos,
       estoque,
       margem,
-      tipoVenda
+      tipoVenda,
+      imagem
     );
     return redirect(res, "/admin?ok=Produto+cadastrado+com+sucesso");
   } catch (err) {
@@ -861,6 +893,27 @@ function handleCreateOffer(form, res) {
   }
 }
 
+function handleUploadImage(form, res, imageFile) {
+  const productId = parseInteger(getFormValue(form, "product_id"), 0);
+  if (!productId) {
+    return redirect(res, "/admin?erro=Selecione+um+produto");
+  }
+  const product = db.prepare("SELECT sku FROM products WHERE id = ?").get(productId);
+  if (!product) {
+    return redirect(res, "/admin?erro=Produto+n%C3%A3o+encontrado");
+  }
+  const filename = saveImageFile(imageFile, product.sku);
+  if (!filename) {
+    return redirect(res, "/admin?erro=Imagem+inv%C3%A1lida+ou+n%C3%A3o+enviada");
+  }
+  try {
+    db.prepare("UPDATE products SET imagem = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(filename, productId);
+    return redirect(res, "/admin?ok=Imagem+atualizada+com+sucesso");
+  } catch (err) {
+    return redirect(res, `/admin?erro=${encodeURIComponent(`Erro ao salvar imagem: ${err.message}`)}`);
+  }
+}
+
 function importCsvRows(rows) {
   let created = 0;
   let updated = 0;
@@ -872,9 +925,9 @@ function importCsvRows(rows) {
     `
       INSERT INTO products (
         sku, slug, nome, descricao_curta, descricao_longa, categoria, especialidade, marca, fabricante, fornecedor,
-        custo_centavos, estoque_atual, margem_alvo_percent, tipo_venda
+        custo_centavos, estoque_atual, margem_alvo_percent, tipo_venda, imagem
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `
   );
   const updateProduct = db.prepare(
@@ -882,7 +935,7 @@ function importCsvRows(rows) {
       UPDATE products
       SET nome = ?, descricao_curta = ?, descricao_longa = ?, categoria = ?, especialidade = ?, marca = ?,
           fabricante = ?, fornecedor = ?, custo_centavos = ?, estoque_atual = ?, margem_alvo_percent = ?,
-          tipo_venda = ?, updated_at = CURRENT_TIMESTAMP
+          tipo_venda = ?, imagem = COALESCE(?, imagem), updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `
   );
@@ -926,6 +979,8 @@ function importCsvRows(rows) {
       const margem = parseFloatNumber(row.margem_alvo_percent, 30);
       const tipoVenda = resolveSaleType(row.tipo_venda);
 
+      const imagem = String(row.imagem || "").trim() || null;
+
       const found = selectBySku.get(sku);
       let productId;
       if (found) {
@@ -942,6 +997,7 @@ function importCsvRows(rows) {
           estoque,
           margem,
           tipoVenda,
+          imagem,
           found.id
         );
         productId = found.id;
@@ -963,7 +1019,8 @@ function importCsvRows(rows) {
           custoCentavos,
           estoque,
           margem,
-          tipoVenda
+          tipoVenda,
+          imagem
         );
         productId = Number(createdRow.lastInsertRowid);
         created += 1;
@@ -1061,6 +1118,22 @@ function handleOutboundClick(req, res, offerId) {
 
 async function handlePost(req, res, pathname) {
   try {
+    const contentType = req.headers["content-type"] || "";
+    const isMultipart = contentType.includes("multipart/form-data");
+
+    if (isMultipart) {
+      const rawBuffer = await readRawBody(req);
+      const { fields, files } = parseMultipart(rawBuffer, contentType);
+      const form = fields;
+
+      if (pathname === "/admin/produtos") {
+        return handleCreateProduct(form, res, files.imagem || null);
+      }
+      if (pathname === "/admin/imagem") {
+        return handleUploadImage(form, res, files.imagem || null);
+      }
+    }
+
     const bodyRaw = await readBody(req);
     const form = querystring.parse(bodyRaw);
 
@@ -1068,7 +1141,7 @@ async function handlePost(req, res, pathname) {
       return handleCreatePartner(form, res);
     }
     if (pathname === "/admin/produtos") {
-      return handleCreateProduct(form, res);
+      return handleCreateProduct(form, res, null);
     }
     if (pathname === "/admin/ofertas") {
       return handleCreateOffer(form, res);
@@ -1103,6 +1176,28 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && pathname === "/styles.css") {
     return sendCss(res, 200, cssContent);
+  }
+
+  if (req.method === "GET" && pathname.startsWith("/images/")) {
+    const filename = path.basename(pathname);
+    const ext = path.extname(filename).toLowerCase();
+    const mime = IMAGE_MIME[ext];
+    if (!mime) {
+      res.writeHead(404);
+      return res.end("Not found");
+    }
+    const filePath = path.join(IMAGES_DIR, filename);
+    try {
+      const data = fs.readFileSync(filePath);
+      res.writeHead(200, {
+        "Content-Type": mime,
+        "Cache-Control": "public, max-age=86400"
+      });
+      return res.end(data);
+    } catch (_) {
+      res.writeHead(404);
+      return res.end("Not found");
+    }
   }
 
   if (req.method === "GET" && pathname === "/") {

@@ -14,6 +14,13 @@ if (!fs.existsSync(DATA_DIR)) {
 const db = new DatabaseSync(DB_FILE);
 const schema = fs.readFileSync(SCHEMA_FILE, "utf8");
 db.exec(schema);
+
+try {
+  db.exec("ALTER TABLE products ADD COLUMN imagem TEXT");
+} catch (_) {
+  // Column already exists — safe to ignore
+}
+
 db.close();
 
 console.log(`Banco inicializado em ${DB_FILE}`);

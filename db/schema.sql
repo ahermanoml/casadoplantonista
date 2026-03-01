@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS products (
   estoque_atual INTEGER NOT NULL DEFAULT 0,
   margem_alvo_percent REAL NOT NULL DEFAULT 30,
   tipo_venda TEXT NOT NULL DEFAULT 'external' CHECK (tipo_venda IN ('external', 'internal', 'dropshipping')),
+  imagem TEXT,
   ativo INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
