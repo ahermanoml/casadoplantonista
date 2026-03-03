@@ -39,9 +39,11 @@ The server exports `{ db, server, parseCsv, importCsvRows }` via `module.exports
 | `/admin/parceiros` | POST | Create partner |
 | `/admin/produtos` | POST | Create product |
 | `/admin/ofertas` | POST | Create/upsert offer |
+| `/admin/imagem` | POST | Upload product image (multipart/form-data) |
 | `/admin/importar-csv` | POST | Bulk CSV import with transaction rollback |
+| `/images/:filename` | GET | Static file serving from `public/images/` (24h cache) |
 
-Routing is a flat `if/else` chain in the `http.createServer` callback — no router library. URL parsing uses the native `URL` constructor.
+Routing is a flat `if/else` chain in the `http.createServer` callback — no router library. URL parsing uses the native `URL` constructor. Multipart form parsing (for image uploads and product creation) is handled with a custom `parseMultipartBody()` — no external library.
 
 ### Database (SQLite at `data/catalogo.db`)
 

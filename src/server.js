@@ -482,7 +482,9 @@ function renderCatalogPage(urlObj) {
   const cards = products.length
     ? products
         .map(
-          (product) => `
+          (product) => {
+            const catLetter = (product.categoria || "").charAt(0).toUpperCase();
+            return `
             <article class="product-item ${categoryThemeClass(product.categoria)}">
               <a href="/produto/${encodeURIComponent(product.slug)}" class="product-thumb-link">
                 ${product.imagem
@@ -490,7 +492,7 @@ function renderCatalogPage(urlObj) {
                   : `<div class="product-thumb-placeholder"><span>&#43;</span></div>`}
               </a>
               <div class="pill-row">
-                <span class="pill">${escapeHtml(product.categoria)}</span>
+                <span class="pill cat-pill" data-cat="${escapeHtml(catLetter)}">${escapeHtml(product.categoria)}</span>
                 <span class="pill muted-pill">${escapeHtml(product.especialidade || "Plantão geral")}</span>
               </div>
               <h2><a href="/produto/${encodeURIComponent(product.slug)}">${escapeHtml(product.nome)}</a></h2>
@@ -499,9 +501,9 @@ function renderCatalogPage(urlObj) {
                 <span>${product.total_ofertas} oferta(s)</span>
                 <strong>${formatCurrency(product.menor_preco)}</strong>
               </div>
-              <a class="btn btn-outline" href="/produto/${encodeURIComponent(product.slug)}">Ver ofertas</a>
             </article>
-          `
+          `;
+          }
         )
         .join("")
     : `<div class="empty">Nenhum produto encontrado com os filtros selecionados.</div>`;
