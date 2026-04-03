@@ -646,6 +646,7 @@ function renderAdminPage(urlObj) {
     <section class="card">
       <h1>Admin</h1>
       <p class="muted">Gerencie produtos, parceiros e ofertas.</p>
+      <p><a href="/admin/sugestoes">Sugestões</a></p>
       <div class="kpis">
         <div><strong>${db.prepare("SELECT COUNT(*) AS n FROM products WHERE ativo = 1").get().n}</strong><span>Produtos ativos</span></div>
         <div><strong>${db.prepare("SELECT COUNT(*) AS n FROM product_offers WHERE ativo = 1").get().n}</strong><span>Ofertas ativas</span></div>
@@ -1226,6 +1227,24 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && pathname === "/admin") {
     return sendHtml(res, 200, renderAdminPage(urlObj));
+  }
+
+  if (req.method === "GET" && pathname === "/admin/sugestoes") {
+    const rows = db.prepare("SELECT titulo, descricao, prioridade, created_at FROM suggestions ORDER BY id DESC").all();
+    const prioLabel = { alta: "Alta", media: "Média", baixa: "Baixa" };
+    const prioClass = { alta: "theme-airway", media: "theme-breathing", baixa: "theme-disability" };
+    const list = rows.length
+      ? rows.map(r => `
+          <article class="card" style="margin-bottom:1rem;">
+            <h3>${escapeHtml(r.titulo)} <span class="badge ${prioClass[r.prioridade] || ""}">${prioLabel[r.prioridade] || r.prioridade}</span></h3>
+            <p>${escapeHtml(r.descricao)}</p>
+            <p class="muted" style="font-size:0.85rem;">${escapeHtml(r.created_at)}</p>
+          </article>`).join("")
+      : "<p class='muted'>Nenhuma sugestão ainda.</p>";
+    return sendHtml(res, 200, buildBaseLayout({
+      title: "Sugestões",
+      content: `<section class="card"><h1>Sugestões</h1><p class="muted">Ideias para próximas melhorias do projeto.</p></section>${list}`
+    }));
   }
 
   if (req.method === "POST" && pathname.startsWith("/admin/")) {

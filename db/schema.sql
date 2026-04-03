@@ -69,3 +69,11 @@ CREATE INDEX IF NOT EXISTS idx_offers_product ON product_offers (product_id, ati
 CREATE INDEX IF NOT EXISTS idx_clicks_offer ON outbound_clicks (offer_id);
 CREATE INDEX IF NOT EXISTS idx_clicks_product ON outbound_clicks (product_id);
 
+CREATE TABLE IF NOT EXISTS suggestions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  titulo TEXT NOT NULL,
+  descricao TEXT NOT NULL,
+  prioridade TEXT NOT NULL DEFAULT 'media' CHECK (prioridade IN ('alta', 'media', 'baixa')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+

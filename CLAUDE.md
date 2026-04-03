@@ -22,7 +22,7 @@ No build step, no linter, no test runner configured.
 
 ## Architecture
 
-**Single-file server** (`src/server.js`, ~1100 lines) using native `node:http` and `node:sqlite`. All HTML is server-rendered — no client-side JavaScript framework. Styling in `src/styles.css`, served at `/styles.css` (read once at startup, cached in memory).
+**Single-file server** (`src/server.js`, ~1270 lines) using native `node:http` and `node:sqlite`. All HTML is server-rendered — no client-side JavaScript framework. Styling in `src/styles.css` (~1040 lines), served at `/styles.css` (read once at startup, cached in memory).
 
 On startup, the server auto-creates `data/` if missing, opens (or creates) the SQLite DB, and runs the full schema DDL (all `CREATE IF NOT EXISTS`). The database file (`data/catalogo.db`) is gitignored.
 
